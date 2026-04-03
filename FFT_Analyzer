@@ -1,0 +1,863 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>FFT Analyzer</title>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+<script src="https://agent.sec.samsung.net/chat.bundle.min.js"></script>
+
+<style>
+
+body{
+font-family:Segoe UI;
+background:#eef3f9;
+margin:0;
+padding:30px;
+}
+
+.card{
+background:white;
+border-radius:16px;
+padding:20px;
+box-shadow:0 8px 20px rgba(0,0,0,0.1);
+max-width:1500px;
+margin:auto;
+}
+
+.main{
+display:flex;
+gap:20px;
+}
+
+.file-panel{
+width:230px;
+border-right:1px solid #ddd;
+padding-right:10px;
+}
+
+.file-item{
+display:flex;
+align-items:center;
+gap:6px;
+font-size:13px;
+padding:4px;
+}
+
+.color-box{
+width:10px;
+height:10px;
+border-radius:2px;
+}
+
+.chart-panel{
+flex:1;
+}
+
+.toolbar{
+display:flex;
+gap:10px;
+flex-wrap:wrap;
+margin-bottom:10px;
+}
+
+button{
+padding:10px 16px;
+border:none;
+border-radius:10px;
+background:#4568dc; 
+color:white;
+font-weight:600;
+cursor:pointer;
+}
+
+.chart-layout{
+display:flex;
+gap:20px;
+}
+
+.chart-area{
+height:520px;
+min-width: 900px;
+background:#ffffff;
+border-radius:6px;
+padding:10px;
+}
+
+.status{
+margin-top:10px;
+font-size:13px;
+color:#555;
+}
+
+.ai-panel{
+width:320px;
+background:#ffffff;
+border-radius:10px;
+padding:12px;
+border:1px solid #ddd;
+font-size:13px;
+}
+
+#aiResult{
+white-space:pre-wrap;
+line-height:1.4;
+}
+
+</style>
+</head>
+
+<body>
+
+<div class="card">
+
+<h2>FFT Analyzer</h2>
+
+<div class="main">
+
+<div class="file-panel">
+
+<h4>파일 목록</h4>
+<div id="fileList"></div>
+
+</div>
+
+<div class="chart-panel">
+
+<div class="toolbar">
+
+<input type="file" id="fileInput" accept=".wav" multiple>
+
+<button id="analyzeBtn">FFT 분석</button>
+
+<label>
+<input type="checkbox" id="smoothCheck">
+1/3 Octave smoothing
+</label>
+
+<button id="copyBtn">데이터 복사</button>
+
+<button id="exportBtn">엑셀 EXPORT</button>
+
+<button id="aiBtn">AI 분석</button>
+
+
+</div>
+
+<div class="chart-layout">
+
+  <div class="chart-area">
+    <canvas id="fftChart"></canvas>
+  </div>
+  <div class="ai-panel">
+    <h4>AI 분석 결과</h4>
+    <div id="aiResult">AI 분석 결과가 여기에 표시됩니다</div>
+  </div>
+
+</div>
+
+<div class="status" id="statusText">
+파일을 선택하세요
+</div>
+
+</div>
+</div>
+</div>
+
+<script>
+
+let audioFiles=[]
+let results=[]
+let fftChart=null
+
+const colors=[
+"#4568dc","#ff6b6b","#2ecc71",
+"#f1c40f","#9b59b6","#1abc9c","#e67e22"
+]
+
+const NPERSEG=4096
+const NOVERLAP=2048
+const CAL_OFFSET_DB=16.41
+const FFT_BIN_COUNT = 2048
+const FFT_STEP = 44100 / 4096
+
+const TARGET_FREQS = new Float64Array(FFT_BIN_COUNT)
+for(let i=0;i<FFT_BIN_COUNT;i++)
+TARGET_FREQS[i] = i * FFT_STEP
+ 
+const OCTAVE_BANDS=[
+10,20,25,32,40,50,63,80,101,
+127,160,202,254,320,403,508,640,806,
+1016,1280,1613,2032,2560,3225,4064,
+5120,6451,8127,10240,12902,16255,20480
+]
+
+const fileInput=document.getElementById("fileInput")
+const analyzeBtn=document.getElementById("analyzeBtn")
+const smoothCheck=document.getElementById("smoothCheck")
+const copyBtn=document.getElementById("copyBtn")
+const exportBtn=document.getElementById("exportBtn")
+const statusText=document.getElementById("statusText")
+const fileList=document.getElementById("fileList")
+const aiBtn=document.getElementById("aiBtn")
+const aiResult=document.getElementById("aiResult")
+
+
+function setStatus(t){ statusText.textContent=t }
+
+fileInput.addEventListener("change",async(e)=>{
+
+const files=Array.from(e.target.files)
+
+audioFiles=[]
+fileList.innerHTML=""
+
+let idx=0
+
+for(const file of files){
+
+try{
+
+const buffer=await file.arrayBuffer()
+const ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 44100 })
+const audioBuffer = await ctx.decodeAudioData(buffer)
+await ctx.close()
+
+const sr=audioBuffer.sampleRate
+
+let data
+
+if(audioBuffer.numberOfChannels >= 1){
+data = Float64Array.from(audioBuffer.getChannelData(0))
+}
+
+audioFiles.push({
+name:file.name,
+data:data,
+sr:sr,
+color:colors[idx%colors.length],
+checked:true
+})
+
+idx++
+
+}catch(err){
+console.error(err)
+}
+
+}
+
+drawFileList()
+setStatus(audioFiles.length+" files loaded")
+
+})
+
+function drawFileList(){
+
+fileList.innerHTML=""
+
+audioFiles.forEach((f,i)=>{
+
+const div=document.createElement("div")
+div.className="file-item"
+
+const chk=document.createElement("input")
+chk.type="checkbox"
+chk.checked=true
+
+chk.onchange=()=>{
+audioFiles[i].checked=chk.checked
+drawChart()
+}
+
+const color=document.createElement("div")
+color.className="color-box"
+color.style.background=f.color
+
+const name=document.createElement("span")
+name.innerText=f.name
+
+div.appendChild(chk)
+div.appendChild(color)
+div.appendChild(name)
+
+fileList.appendChild(div)
+
+})
+
+}
+
+analyzeBtn.addEventListener("click",()=>{
+
+results=[]
+
+audioFiles.forEach(f=>{
+
+const result=computeWelchPSD(f.data,f.sr)
+
+const freqs=result.freqs
+const psd_db=psdToDb(result.psd)
+
+const mappedVals = Array.from(TARGET_FREQS).map(tf => {
+    const idx = findNearest(Array.from(freqs), tf)
+    return psd_db[idx]
+})
+
+const raw = {
+    freqs: Array.from(TARGET_FREQS),
+    vals: mappedVals
+}
+
+const smooth=applyOctaveSmoothing(raw.freqs,raw.vals)
+
+results.push({
+name:f.name,
+raw:raw,
+smooth:smooth,
+color:f.color
+})
+
+})
+
+drawChart()
+setStatus("분석 완료")
+
+})
+
+smoothCheck.addEventListener("change",drawChart)
+
+copyBtn.addEventListener("click",async()=>{
+
+if(results.length==0)return
+
+const useSmooth=smoothCheck.checked
+const base=results[0]
+const freqs=useSmooth?base.smooth.freqs:base.raw.freqs
+
+let headers=["Frequency"]
+
+results.forEach((r,i)=>{
+if(audioFiles[i].checked) headers.push(r.name)
+})
+
+let rows=[]
+
+for(let i=0;i<freqs.length;i++){
+
+let row=[freqs[i]]
+
+results.forEach((r,j)=>{
+if(!audioFiles[j].checked)return
+const cur=useSmooth?r.smooth:r.raw
+row.push(cur.vals[i])
+})
+
+rows.push(row)
+}
+
+let txt=headers.join("\t")+"\n"
+
+rows.forEach(r=>{
+txt+=r.join("\t")+"\n"
+})
+
+await navigator.clipboard.writeText(txt)
+setStatus("데이터 복사 완료.")
+
+})
+
+exportBtn.addEventListener("click",()=>{
+
+if(results.length==0)return
+
+const useSmooth=smoothCheck.checked
+const base=results[0]
+const freqs=useSmooth?base.smooth.freqs:base.raw.freqs
+
+let data=[]
+
+for(let i=0;i<freqs.length;i++){
+
+let row={Frequency:freqs[i]}
+
+results.forEach((r,j)=>{
+
+if(!audioFiles[j].checked)return
+
+const cur=useSmooth?r.smooth:r.raw
+row[r.name]=cur.vals[i]
+
+})
+
+data.push(row)
+
+}
+
+const ws=XLSX.utils.json_to_sheet(data)
+const wb=XLSX.utils.book_new()
+
+XLSX.utils.book_append_sheet(wb,ws,"FFT")
+
+XLSX.writeFile(wb,"fft_data.xlsx")
+setStatus("데이터 추출 완료.")
+
+})
+
+document.getElementById("aiBtn").addEventListener("click", async ()=>{
+
+if(results.length===0){
+setStatus("먼저 FFT 분석을 실행하세요")
+return
+}
+
+const aiBox = document.getElementById("aiResult")
+
+aiBox.innerText = "AI 분석 중..."
+
+try{
+
+const data = buildCopyData()
+
+const result = await runAgent(data)
+
+aiBox.innerText = result
+
+}catch(err){
+
+aiBox.innerText = "AI 분석 실패\n\n" + err.message
+
+}
+
+})
+
+function computeWelchPSD(signal, fs){
+
+const nperseg = 4096
+const noverlap = 2048
+const step = nperseg - noverlap
+
+const window = blackmanHarris(nperseg)
+
+const fftBins = Math.floor(nperseg/2)
+
+const psd = new Float64Array(fftBins).fill(0)
+
+let segments = 0
+
+
+// window energy (SciPy normalization)
+let winEnergy = 0
+for(let i=0;i<nperseg;i++)
+winEnergy += window[i]*window[i]
+
+
+for(let start=0; start + nperseg <= signal.length; start += step){
+
+const segment = new Float64Array(nperseg)
+
+
+// ----- detrend='constant' (Python welch default) -----
+let mean = 0
+for(let i=0;i<nperseg;i++)
+mean += signal[start+i]
+
+mean /= nperseg
+
+
+// window + detrend 적용
+for(let i=0; i<nperseg; i++)
+    segment[i] = signal[start+i] - mean
+
+for(let i=0; i<nperseg; i++)
+    segment[i] = segment[i] * window[i]
+
+// FFT
+const {real, imag} = fftReal(segment)
+
+
+for(let k=0;k<fftBins;k++){
+
+let power = (real[k]*real[k] + imag[k]*imag[k])
+
+power /= (fs * winEnergy)
+
+
+// one-sided correction (SciPy welch)
+if(k > 0)
+    power *= 2
+
+psd[k] += power
+
+}
+
+segments++
+}
+
+
+// segment 평균
+for(let k=0;k<fftBins;k++)
+psd[k] /= segments
+
+
+
+// frequency vector
+const freqs = new Float64Array(fftBins)
+
+for(let k=0;k<fftBins;k++)
+freqs[k] = k * fs / nperseg
+
+
+return {freqs, psd}
+
+}
+
+function psdToDb(psd){
+
+const out = new Float64Array(psd.length)
+
+for(let i=0;i<psd.length;i++){
+
+let v = psd[i]
+
+if(!Number.isFinite(v) || v<=0)
+v = 1e-20
+
+out[i] = 10*Math.log10(v) + 16.41
+
+}
+
+return out
+}
+
+function applyOctaveSmoothing(freqs,vals){
+
+const outF=[]
+const outV=[]
+
+for(let c of OCTAVE_BANDS){
+
+if(c>freqs[freqs.length-1]) break
+
+const fmin=c/Math.pow(2,1/6)
+const fmax=c*Math.pow(2,1/6)
+
+let sum=0
+let cnt=0
+
+for(let i=0;i<freqs.length;i++){
+
+if(freqs[i]>=fmin && freqs[i]<=fmax){
+
+sum+=vals[i]  
+cnt++
+
+}
+
+}
+
+let val
+
+if(cnt>0)
+val=sum/cnt
+else
+val=vals[findNearest(freqs,c)]
+
+outF.push(c)
+outV.push(val)
+
+}
+
+return{freqs:outF,vals:outV}
+
+}
+
+function findNearest(arr,target){
+
+let idx=0
+let diff=Math.abs(arr[0]-target)
+
+for(let i=1;i<arr.length;i++){
+
+const d=Math.abs(arr[i]-target)
+
+if(d<diff){
+diff=d
+idx=i
+}
+
+}
+
+return idx
+
+}
+
+function blackmanHarris(N){
+
+const w=new Float64Array(N)
+
+for(let n=0;n<N;n++){
+
+w[n]=
+0.35875
+-0.48829*Math.cos(2*Math.PI*n/(N-1))
++0.14128*Math.cos(4*Math.PI*n/(N-1))
+-0.01168*Math.cos(6*Math.PI*n/(N-1))
+
+}
+
+return w
+
+}
+
+function fftReal(input){
+
+const N=input.length
+const levels=Math.log2(N)
+
+const real=new Float64Array(input)
+const imag=new Float64Array(N)
+
+for(let i=0;i<N;i++){
+
+const j=reverseBits(i,levels)
+
+if(j>i){
+
+let tr=real[i];real[i]=real[j];real[j]=tr
+let ti=imag[i];imag[i]=imag[j];imag[j]=ti
+
+}
+
+}
+
+for(let size=2;size<=N;size<<=1){
+
+const half=size>>1
+const step=(2*Math.PI)/size
+
+for(let i=0;i<N;i+=size){
+
+for(let j=0;j<half;j++){
+
+const k=i+j
+const l=k+half
+
+const angle=-j*step
+
+const cos=Math.cos(angle)
+const sin=Math.sin(angle)
+
+const tre=real[l]*cos-imag[l]*sin
+const tim=real[l]*sin+imag[l]*cos
+
+real[l]=real[k]-tre
+imag[l]=imag[k]-tim
+
+real[k]+=tre
+imag[k]+=tim
+
+}
+
+}
+
+}
+
+return{real,imag}
+
+}
+
+function reverseBits(x,bits){
+
+let y=0
+
+for(let i=0;i<bits;i++){
+y=(y<<1)|(x&1)
+x>>=1
+}
+
+return y
+
+}
+
+function drawChart(){
+
+if(fftChart) fftChart.destroy()
+
+const datasets=[]
+
+results.forEach((r,i)=>{
+
+if(!audioFiles[i].checked) return
+
+const cur=smoothCheck.checked?r.smooth:r.raw
+
+const pts=[]
+
+for(let k=0;k<cur.freqs.length;k++){
+
+if(cur.freqs[k]>0)
+pts.push({x:cur.freqs[k],y:cur.vals[k]})
+
+}
+
+datasets.push({
+label:r.name,
+data:pts,
+borderColor:r.color,
+pointRadius:0,
+borderWidth:2,
+tension:0.2,
+fill:false
+})
+
+})
+
+fftChart=new Chart(document.getElementById("fftChart"),{
+
+type:"line",
+
+data:{datasets},
+
+options:{
+
+responsive:true,
+maintainAspectRatio:false,
+
+plugins:{
+legend:{
+display:true,
+labels:{
+color:"#000",
+boxWidth:12
+}
+}
+},
+
+interaction:{
+mode:"nearest",
+intersect:false
+},
+
+scales:{
+
+x:{
+type:"logarithmic",
+min:10,
+grid:{
+color:"rgba(0,0,0,0.08)",
+lineWidth:1
+},
+
+ticks:{
+color:"#000",
+callback:function(value){
+if(value>=1000) return value/1000+"k"
+return value
+}
+},
+
+title:{
+display:true,
+text:"Frequency (Hz)",
+color:"#000"
+}
+
+},
+
+y:{
+
+grid:{
+color:"rgba(0,0,0,0.08)",
+lineWidth:1
+},
+
+ticks:{
+color:"#000"
+},
+
+title:{
+display:true,
+text:"Level (dB)",
+color:"000"
+}
+
+}
+
+}
+
+}
+
+})
+
+}
+
+function buildCopyData(){
+
+if(results.length==0) return ""
+
+const useSmooth=smoothCheck.checked
+const base=results[0]
+const freqs=useSmooth?base.smooth.freqs:base.raw.freqs
+
+let headers=["Frequency"]
+
+results.forEach((r,i)=>{
+if(audioFiles[i].checked) headers.push(r.name)
+})
+
+let rows=[]
+
+for(let i=0;i<freqs.length;i++){
+
+let row=[freqs[i]]
+
+results.forEach((r,j)=>{
+if(!audioFiles[j].checked) return
+const cur=useSmooth?r.smooth:r.raw
+row.push(cur.vals[i])
+})
+
+rows.push(row)
+
+}
+
+let txt=headers.join("\t")+"\n"
+
+rows.forEach(r=>{
+txt+=r.join("\t")+"\n"
+})
+
+return txt
+
+}
+
+async function runAgent(data){
+
+const url = "https://agent.sec.samsung.net/api/v1/run/f880744a-f856-4561-bd0a-db837f676c8e?stream=false"
+
+const response = await fetch(url,{
+method:"POST",
+headers:{
+"Content-Type":"application/json",
+"Authorization":"Bearer sk-HoD2i1PLCcuUCq2MtKYTVoy7wJxh3WmJ8iaFwDar6vA"
+},
+body:JSON.stringify({
+question:data
+})
+})
+
+if(!response.ok){
+throw new Error("AI Agent Error : " + response.status)
+}
+
+const result = await response.json()
+
+return result.text || JSON.stringify(result)
+
+}
+
+</script>
+
+</body>
+</html>
